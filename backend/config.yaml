@@ -1,5 +1,6 @@
 host: 0.0.0.0
 port: 8080
+static_dir: ../dist
 serial:
   port: auto
   baudrate: 115200

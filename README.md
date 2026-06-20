@@ -359,6 +359,171 @@ python3 your_project/main_check.py
 
 ---
 
+## Raspberry Pi 一体化部署（第四阶段）
+
+生产模式由 FastAPI 在同一个 `8080` 端口提供：
+
+```text
+http://树莓派IP:8080/
+├── React 静态前端
+├── /api/*
+├── /ws/serial
+└── /camera/stream
+```
+
+后端只会在 `dist/` 已存在时托管静态前端。GitHub Pages 部署能力仍保留，不依赖 Raspberry Pi 后端。
+
+### 一键安装
+
+在 Raspberry Pi 中进入项目目录：
+
+```bash
+chmod +x scripts/*.sh
+./scripts/install_raspberrypi.sh
+```
+
+脚本会：
+
+1. 安装 Python、venv、OpenCV、Node.js、npm 和 v4l-utils。
+2. 在项目目录创建 `.venv`。
+3. 安装后端与前端依赖。
+4. 执行 `npm run build`。
+5. 将当前用户加入 `dialout` 和 `video` 组。
+
+安装后请注销并重新登录一次。
+
+### 手动安装 Node.js / npm
+
+如果不使用安装脚本：
+
+```bash
+sudo apt update
+sudo apt install nodejs npm
+node --version
+npm --version
+```
+
+如果 Raspberry Pi 系统仓库中的 Node.js 版本过旧，可改用 NodeSource 官方仓库，但不要从不明脚本来源安装。
+
+### 启动后端和一体化网页
+
+```bash
+./scripts/start_backend.sh
+```
+
+Windows 电脑与 Raspberry Pi 连接同一局域网，然后浏览器访问：
+
+```text
+http://树莓派IP:8080
+```
+
+查看 Raspberry Pi IP：
+
+```bash
+hostname -I
+```
+
+### 前端开发模式
+
+开发时可单独运行 Vite：
+
+```bash
+./scripts/start_frontend_lan.sh
+```
+
+访问：
+
+```text
+http://树莓派IP:5173
+```
+
+此时需要在网页中手动填写后端地址 `http://树莓派IP:8080`。
+
+### 串口权限排查
+
+```bash
+ls -l /dev/ttyUSB* /dev/ttyACM* /dev/serial0
+groups
+sudo usermod -aG dialout $USER
+```
+
+修改用户组后必须注销并重新登录。还应检查串口是否被其他程序占用：
+
+```bash
+sudo lsof /dev/ttyUSB0
+```
+
+### 摄像头排查
+
+```bash
+ls -l /dev/video*
+v4l2-ctl --list-devices
+groups
+sudo usermod -aG video $USER
+```
+
+如果摄像头被占用：
+
+```bash
+sudo lsof /dev/video0
+```
+
+没有硬件时可在网页启用 Camera Mock。
+
+### 程序启动失败排查
+
+先检查 `backend/config.yaml` 中的 `process.program_path` 和 `process.command`。然后在项目目录直接运行同一命令：
+
+```bash
+python3 your_project/main_check.py
+```
+
+重点检查：
+
+- 文件路径和大小写是否正确
+- Python 依赖是否安装
+- 程序是否依赖特定工作目录
+- 串口、GPIO、摄像头权限
+- 是否已有另一个实例占用硬件
+
+### systemd 开机自启
+
+安装服务：
+
+```bash
+chmod +x scripts/install_systemd.sh
+./scripts/install_systemd.sh
+```
+
+检查：
+
+```bash
+sudo systemctl status tuning-backend.service --no-pager
+sudo journalctl -u tuning-backend.service -n 100 --no-pager
+```
+
+脚本默认只启用 `tuning-backend.service`。`vision.service` 会安装但不会自动启用，避免与网页 ProcessPanel 重复启动同一个程序。
+
+如果明确希望 systemd 独立管理视觉程序，可在安装前指定脚本：
+
+```bash
+VISION_SCRIPT=/home/pi/bluetooth-tuning-web/your_project/main_check.py \
+  ./scripts/install_systemd.sh
+sudo systemctl enable --now vision.service
+```
+
+使用 `vision.service` 后，不要再用网页 ProcessPanel 启动同一个程序。
+
+### 局域网安全
+
+- 后端监听 `0.0.0.0:8080`，只应在可信局域网中使用。
+- 不要在路由器上将 8080 端口映射到公网。
+- 不要通过公网直接暴露串口、摄像头和程序控制接口。
+- 项目没有硬编码密码、Token 或 Wi-Fi 信息。
+- 网页终端仍未启用。
+
+---
+
 ## 本地开发
 
 ### 环境要求

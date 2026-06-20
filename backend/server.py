@@ -10,6 +10,7 @@ import yaml
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 try:
@@ -234,6 +235,11 @@ async def shutdown() -> None:
     await serial_manager.close()
     if process_manager.status()["running"]:
         await asyncio.to_thread(process_manager.stop)
+
+
+static_dir = (ROOT / str(config.get("static_dir", "../dist"))).resolve()
+if static_dir.exists():
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
 
 
 if __name__ == "__main__":

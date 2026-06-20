@@ -157,7 +157,9 @@ const DEFAULT_BRIDGE = {
 };
 
 const DEFAULT_RPI_BACKEND = {
-  url: 'http://192.168.1.100:8080',
+  url: typeof window !== 'undefined' && window.location.port === '8080'
+    ? window.location.origin
+    : 'http://192.168.1.100:8080',
   port: 'auto',
   baudrate: 115200,
   cameraMock: false,
