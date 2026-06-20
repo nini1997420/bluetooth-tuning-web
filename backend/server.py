@@ -9,6 +9,7 @@ import uvicorn
 import yaml
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 try:
@@ -17,8 +18,10 @@ try:
         SerialManagerError,
         SerialOpenError,
     )
+    from .camera_stream import CameraSettings, CameraStream, CameraUnavailableError
 except ImportError:
     from serial_manager import SerialManager, SerialManagerError, SerialOpenError
+    from camera_stream import CameraSettings, CameraStream, CameraUnavailableError
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +41,14 @@ serial_manager = SerialManager(
     read_size=int(serial_config.get("read_size", 512)),
     timeout=float(serial_config.get("timeout", 0.05)),
 )
+camera_config = config.get("camera", {})
+camera = CameraStream(CameraSettings(
+    device=str(camera_config.get("device", "/dev/video0")),
+    width=int(camera_config.get("width", 640)),
+    height=int(camera_config.get("height", 480)),
+    fps=int(camera_config.get("fps", 15)),
+    jpeg_quality=int(camera_config.get("jpeg_quality", 80)),
+))
 websocket_clients: set[WebSocket] = set()
 
 app = FastAPI(title="Raspberry Pi Tuning Backend", version="0.1.0")
@@ -111,6 +122,31 @@ async def serial_close() -> dict:
 @app.get("/api/serial/status")
 async def serial_status() -> dict:
     return {"serial": serial_manager.status().as_dict()}
+
+
+@app.get("/api/camera/status")
+async def camera_status(mock: bool = False) -> dict:
+    try:
+        return {"camera": await asyncio.to_thread(camera.probe, mock)}
+    except CameraUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/camera/stream")
+async def camera_stream(mock: bool = False) -> StreamingResponse:
+    try:
+        stream = await asyncio.to_thread(camera.create_mjpeg_stream, mock)
+    except CameraUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return StreamingResponse(
+        stream,
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.websocket("/ws/serial")

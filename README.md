@@ -245,6 +245,67 @@ sudo usermod -aG dialout $USER
 
 ---
 
+## Raspberry Pi 摄像头（第二阶段）
+
+后端新增：
+
+```text
+GET /api/camera/status
+GET /camera/stream
+```
+
+网页工作台新增 `CameraPanel`，可以加载、刷新和停止 MJPEG 画面，并显示摄像头在线或错误状态。默认摄像头为：
+
+```text
+/dev/video0
+```
+
+摄像头参数可在 `backend/config.yaml` 调整：
+
+```yaml
+camera:
+  device: /dev/video0
+  width: 640
+  height: 480
+  fps: 15
+  jpeg_quality: 80
+```
+
+树莓派上建议先检查：
+
+```bash
+ls -l /dev/video*
+v4l2-ctl --list-devices
+```
+
+如果没有 `v4l2-ctl`：
+
+```bash
+sudo apt install v4l-utils
+```
+
+如果提示权限不足：
+
+```bash
+sudo usermod -aG video $USER
+```
+
+执行后注销并重新登录。如果 OpenCV 安装失败，可以优先使用系统包：
+
+```bash
+sudo apt install python3-opencv
+```
+
+没有真实摄像头时，在网页 Raspberry Pi Backend 设置中勾选“摄像头 Mock”，或直接访问：
+
+```text
+http://树莓派IP:8080/camera/stream?mock=true
+```
+
+Mock 模式会生成带时间戳的 MJPEG 测试画面，用于验证后端、局域网和 CameraPanel，不需要 `/dev/video0`。
+
+---
+
 ## 本地开发
 
 ### 环境要求

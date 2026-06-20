@@ -6,6 +6,7 @@ import {
   Bluetooth,
   BookOpen,
   Cable,
+  Camera,
   Car,
   Download,
   FileDown,
@@ -158,6 +159,7 @@ const DEFAULT_RPI_BACKEND = {
   url: 'http://192.168.1.100:8080',
   port: 'auto',
   baudrate: 115200,
+  cameraMock: false,
 };
 
 const DEFAULT_THEME = {
@@ -464,6 +466,10 @@ function App() {
   const [rpiBackendStatus, setRpiBackendStatus] = useState('未连接');
   const [rpiSerialStatus, setRpiSerialStatus] = useState({ open: false, port: null, baudrate: null, error: null });
   const [rpiPorts, setRpiPorts] = useState([]);
+  const [cameraStatus, setCameraStatus] = useState('未连接');
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraSrc, setCameraSrc] = useState('');
+  const [cameraError, setCameraError] = useState('');
   const [records, setRecords] = useState(() => loadJson(RECORD_KEY, { records: [] }).records || []);
 
   const [status, setStatus] = useState('未连接');
@@ -889,6 +895,36 @@ function App() {
       appendTx(`Raspberry Pi 后端不可用：${err.message}`, 'ERROR');
       throw err;
     }
+  };
+
+  const startCamera = async () => {
+    try {
+      setCameraStatus('正在检测摄像头...');
+      setCameraError('');
+      const baseUrl = normalizeBackendUrl(rpiBackendSettings.url);
+      const mockQuery = rpiBackendSettings.cameraMock ? '?mock=true' : '';
+      const payload = await backendRequest(baseUrl, `/api/camera/status${mockQuery}`);
+      const cameraInfo = payload.camera || {};
+      setCameraActive(false);
+      setCameraSrc(`${baseUrl}/camera/stream?mock=${rpiBackendSettings.cameraMock ? 'true' : 'false'}&t=${Date.now()}`);
+      setCameraActive(true);
+      setCameraStatus(cameraInfo.mock ? 'Mock 画面加载中...' : `${cameraInfo.device || '/dev/video0'} 加载中...`);
+      appendTx(`摄像头检测成功：${cameraInfo.device || '/dev/video0'}`, 'SYSTEM');
+    } catch (err) {
+      setCameraActive(false);
+      setCameraSrc('');
+      setCameraStatus('摄像头不可用');
+      setCameraError(err.message);
+      appendTx(`摄像头不可用：${err.message}`, 'ERROR');
+    }
+  };
+
+  const stopCamera = () => {
+    setCameraActive(false);
+    setCameraSrc('');
+    setCameraStatus('已停止');
+    setCameraError('');
+    appendTx('摄像头画面已停止', 'SYSTEM');
   };
 
   const connectRpiBackend = async () => {
@@ -1471,6 +1507,7 @@ function App() {
           <span>后端：<b>{rpiBackendStatus}</b></span>
           <span>串口：<b>{rpiSerialStatus.open ? `${rpiSerialStatus.port} @ ${rpiSerialStatus.baudrate}` : rpiSerialStatus.error || '未打开'}</b></span>
         </div>
+        <label className="check"><input type="checkbox" checked={rpiBackendSettings.cameraMock} onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, cameraMock: e.target.checked })} />摄像头使用 Mock 画面（无硬件测试）</label>
         <p className="hint">连接时会依次检查 /api/health、打开串口并连接 /ws/serial。若当前网页使用 HTTPS，浏览器可能阻止访问 HTTP/WS 局域网后端。</p>
       </div>}
       <div className="grid2">
@@ -1588,6 +1625,7 @@ function App() {
           <MiniInput label="波特率" type="number" value={rpiBackendSettings.baudrate} onChange={(v) => setRpiBackendSettings({ ...rpiBackendSettings, baudrate: v })} />
         </div>
         <Button onClick={() => refreshRpiPorts().catch(() => {})}><RefreshCw size={14} />检测后端与串口</Button>
+        <label className="check inline"><input type="checkbox" checked={rpiBackendSettings.cameraMock} onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, cameraMock: e.target.checked })} />摄像头 Mock</label>
         <p className="hint">{rpiBackendStatus}；串口：{rpiSerialStatus.open ? `${rpiSerialStatus.port} @ ${rpiSerialStatus.baudrate}` : '未打开'}</p>
       </>}
       {transport === 'ble' && <label>BLE 预设<select value={preset} onChange={(e) => setPreset(e.target.value)}>{Object.entries(PRESETS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>}
@@ -1626,6 +1664,49 @@ function App() {
         <div className="grid3 mt"><MiniInput label="Y 最小" type="number" value={plotSettings.yMin} onChange={(v) => setPlotSettings({ ...plotSettings, yMin: v })} /><MiniInput label="Y 最大" type="number" value={plotSettings.yMax} onChange={(v) => setPlotSettings({ ...plotSettings, yMax: v })} /><MiniInput label="平滑窗口" type="number" value={plotSettings.smoothWindow} onChange={(v) => setPlotSettings({ ...plotSettings, smoothWindow: v })} /></div>
         <div className="row mt"><label className="check inline"><input type="checkbox" checked={plotSettings.autoScroll} onChange={(e) => setPlotSettings({ ...plotSettings, autoScroll: e.target.checked })} />自动滚动</label><label className="check inline"><input type="checkbox" checked={plotSettings.smooth} onChange={(e) => setPlotSettings({ ...plotSettings, smooth: e.target.checked })} />曲线平滑</label><Button onClick={applySpeedTemplate}><Car size={16} />速度模板</Button></div>
       </details>
+    </Card>
+  );
+
+  const renderCameraPanel = () => (
+    <Card className="camera-panel">
+      <SectionTitle
+        icon={Camera}
+        title="Raspberry Pi 实时摄像头"
+        right={<div className="row">
+          <span className={`status-pill tiny ${cameraStatus.includes('在线') ? 'ok' : cameraStatus.includes('不可用') ? 'bad' : 'warn'}`}>{cameraStatus}</span>
+          <Button onClick={startCamera}><RefreshCw size={14} />{cameraActive ? '刷新' : '加载画面'}</Button>
+          <Button disabled={!cameraActive} onClick={stopCamera}>停止</Button>
+        </div>}
+      />
+      <div className={`camera-frame ${cameraActive ? 'is-active' : ''}`}>
+        {cameraActive && cameraSrc ? (
+          <img
+            key={cameraSrc}
+            src={cameraSrc}
+            alt="Raspberry Pi 实时摄像头画面"
+            onLoad={() => {
+              setCameraStatus(rpiBackendSettings.cameraMock ? 'Mock 在线' : '摄像头在线');
+              setCameraError('');
+            }}
+            onError={() => {
+              setCameraActive(false);
+              setCameraStatus('摄像头不可用');
+              setCameraError('视频流已中断。请检查后端日志、摄像头连接或刷新画面。');
+            }}
+          />
+        ) : (
+          <div className="camera-placeholder">
+            <Camera size={42} />
+            <b>尚未加载摄像头画面</b>
+            <span>使用上方 Raspberry Pi 后端地址，默认设备为 /dev/video0。</span>
+          </div>
+        )}
+      </div>
+      {cameraError && <div className="camera-error">{cameraError}</div>}
+      <div className="camera-meta">
+        <span>后端：<b>{rpiBackendSettings.url}</b></span>
+        <span>模式：<b>{rpiBackendSettings.cameraMock ? 'Mock MJPEG' : '/dev/video0 MJPEG'}</b></span>
+      </div>
     </Card>
   );
 
@@ -1737,6 +1818,7 @@ function App() {
           {renderLogSummaryPanel()}
         </aside>
         <section className="workspace-center">
+          {renderCameraPanel()}
           {renderPlotWorkbenchToolbar()}
           {renderMainPlotCard()}
           {renderPlotStatsStrip()}
