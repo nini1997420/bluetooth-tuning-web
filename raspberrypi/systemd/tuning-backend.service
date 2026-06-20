@@ -1,0 +1,15 @@
+[Unit]
+Description=Raspberry Pi tuning console backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+WorkingDirectory=__BACKEND_DIR__
+ExecStart=__BACKEND_DIR__/.venv/bin/python __BACKEND_DIR__/server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
