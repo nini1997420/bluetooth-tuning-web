@@ -158,6 +158,33 @@ input[type="checkbox"] { width: auto; accent-color: var(--app-primary, #2563eb);
   background: color-mix(in srgb, var(--app-card, #fff) 78%, var(--app-bg, #eef2f7));
 }
 
+.backend-refresh {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.backend-refresh > span {
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.backend-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.backend-status-grid span {
+  padding: 8px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  background: var(--app-input);
+  overflow-wrap: anywhere;
+}
+
 @media (pointer: coarse) {
   .btn { min-height: 44px; padding: 11px 14px; }
   input, select, textarea { min-height: 44px; }

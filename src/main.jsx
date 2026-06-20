@@ -43,6 +43,7 @@ import {
 } from './utils/protocol.js';
 import { downloadTextFile, exportPlotCsv } from './utils/csv.js';
 import { loadJson, saveJson } from './utils/storage.js';
+import { backendRequest, backendWebSocketUrl, normalizeBackendUrl } from './utils/raspberryPiBackend.js';
 
 const CONFIG_KEY = 'bluetooth_tuning_web_config_v15';
 const RECORD_KEY = 'bluetooth_tuning_web_records_v9';
@@ -153,6 +154,12 @@ const DEFAULT_BRIDGE = {
   note: 'Orange Pi 本地串口桥，适合开机自启动和免浏览器串口弹窗',
 };
 
+const DEFAULT_RPI_BACKEND = {
+  url: 'http://192.168.1.100:8080',
+  port: 'auto',
+  baudrate: 115200,
+};
+
 const DEFAULT_THEME = {
   primary: '#22d3ee',
   accent: '#8b5cf6',
@@ -207,6 +214,7 @@ const DEFAULT_CONFIG = {
   pidGroups: [],
   serial: DEFAULT_SERIAL,
   bridge: DEFAULT_BRIDGE,
+  rpiBackend: DEFAULT_RPI_BACKEND,
 };
 
 
@@ -452,6 +460,10 @@ function App() {
   const [pidGroups, setPidGroups] = useState(saved.pidGroups || []);
   const [serialSettings, setSerialSettings] = useState({ ...DEFAULT_SERIAL, ...(saved.serial || {}) });
   const [bridgeSettings, setBridgeSettings] = useState({ ...DEFAULT_BRIDGE, ...(saved.bridge || {}) });
+  const [rpiBackendSettings, setRpiBackendSettings] = useState({ ...DEFAULT_RPI_BACKEND, ...(saved.rpiBackend || {}) });
+  const [rpiBackendStatus, setRpiBackendStatus] = useState('未连接');
+  const [rpiSerialStatus, setRpiSerialStatus] = useState({ open: false, port: null, baudrate: null, error: null });
+  const [rpiPorts, setRpiPorts] = useState([]);
   const [records, setRecords] = useState(() => loadJson(RECORD_KEY, { records: [] }).records || []);
 
   const [status, setStatus] = useState('未连接');
@@ -489,6 +501,7 @@ function App() {
   const bluetoothRef = useRef({ device: null, server: null, writeChar: null, notifyChar: null });
   const serialRef = useRef({ port: null, reader: null, writer: null, keepReading: false });
   const bridgeRef = useRef({ ws: null });
+  const rpiBackendRef = useRef({ ws: null });
   const rxPacketBuffer = useRef('');
   const rxTimestampsRef = useRef([]);
   const logConsoleRef = useRef(null);
@@ -540,9 +553,9 @@ function App() {
       transport, autoReconnect, preset, uuids, encoding, newline, packetNewline, shortPacket,
       sendInterval, packetInterval, cacheSize, rxMode, txMode, txText, tab, loopback,
       joystick: joystickConfig, plot: plotSettings, curveNames, curveVisible, theme,
-      buttons, sliders, pid, lastSentPid, pidGroups, serial: serialSettings, bridge: bridgeSettings,
+      buttons, sliders, pid, lastSentPid, pidGroups, serial: serialSettings, bridge: bridgeSettings, rpiBackend: rpiBackendSettings,
     });
-  }, [transport, autoReconnect, preset, uuids, encoding, newline, packetNewline, shortPacket, sendInterval, packetInterval, cacheSize, rxMode, txMode, txText, tab, loopback, joystickConfig, plotSettings, curveNames, curveVisible, theme, buttons, sliders, pid, lastSentPid, pidGroups, serialSettings, bridgeSettings]);
+  }, [transport, autoReconnect, preset, uuids, encoding, newline, packetNewline, shortPacket, sendInterval, packetInterval, cacheSize, rxMode, txMode, txText, tab, loopback, joystickConfig, plotSettings, curveNames, curveVisible, theme, buttons, sliders, pid, lastSentPid, pidGroups, serialSettings, bridgeSettings, rpiBackendSettings]);
 
   useEffect(() => { saveJson(RECORD_KEY, { records }); }, [records]);
 
@@ -860,6 +873,112 @@ function App() {
     }
   };
 
+  const refreshRpiPorts = async () => {
+    try {
+      const payload = await backendRequest(rpiBackendSettings.url, '/api/serial/ports');
+      const ports = Array.isArray(payload.ports) ? payload.ports : [];
+      setRpiPorts(ports);
+      if (rpiBackendSettings.port === 'auto') {
+        const firstAvailable = ports.find((item) => item.available);
+        if (firstAvailable) setRpiBackendSettings((old) => ({ ...old, port: firstAvailable.device }));
+      }
+      setRpiBackendStatus('后端在线');
+      return ports;
+    } catch (err) {
+      setRpiBackendStatus(`后端不可用：${err.message}`);
+      appendTx(`Raspberry Pi 后端不可用：${err.message}`, 'ERROR');
+      throw err;
+    }
+  };
+
+  const connectRpiBackend = async () => {
+    try {
+      setTransport('rpi');
+      setConnectionState('connecting');
+      setRpiBackendStatus('正在检查后端...');
+      intentionallyDisconnected.current = false;
+      rxPacketBuffer.current = '';
+      const baseUrl = normalizeBackendUrl(rpiBackendSettings.url);
+      await backendRequest(baseUrl, '/api/health');
+      setRpiBackendStatus('后端在线，正在打开串口...');
+      const openPayload = await backendRequest(baseUrl, '/api/serial/open', {
+        method: 'POST',
+        body: JSON.stringify({
+          port: rpiBackendSettings.port || 'auto',
+          baudrate: Number(rpiBackendSettings.baudrate) || 115200,
+        }),
+      });
+      const opened = openPayload.serial || {};
+      setRpiSerialStatus(opened);
+      const ws = new WebSocket(backendWebSocketUrl(baseUrl));
+      ws.binaryType = 'arraybuffer';
+      rpiBackendRef.current.ws = ws;
+      ws.onopen = () => {
+        setDeviceName(`Raspberry Pi ${opened.port || '串口'}`);
+        setConnectedAt(Date.now());
+        setConnectionState('connected');
+        setDisconnectReason('');
+        setStatus(`Raspberry Pi 后端已连接：${opened.port || '串口'} @ ${opened.baudrate || 115200}`);
+        setRpiBackendStatus('后端 WebSocket 已连接');
+        appendTx(`Raspberry Pi Backend 已连接：${baseUrl}`, 'SYSTEM');
+      };
+      ws.onmessage = async (event) => {
+        let rawText = '';
+        let bytes = null;
+        if (typeof event.data === 'string') {
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'rx') {
+              rawText = msg.text || '';
+              appendRx(rxModeRef.current === 'hex' ? `${msg.hex || ''} ` : rawText);
+            } else if (msg.type === 'serial_status') {
+              setRpiSerialStatus(msg);
+              appendTx(`Raspberry Pi 串口：${msg.open ? `${msg.port} @ ${msg.baudrate}` : msg.error || '已关闭'}`, 'SYSTEM');
+              return;
+            } else if (msg.type === 'error') {
+              appendTx(`Raspberry Pi 后端：${msg.message || '未知错误'}`, 'ERROR');
+              return;
+            }
+          } catch {
+            rawText = event.data;
+            appendRx(rawText);
+          }
+        } else if (event.data instanceof Blob) {
+          bytes = new Uint8Array(await event.data.arrayBuffer());
+          rawText = bytesToText(bytes, encodingRef.current);
+          appendRx(rxModeRef.current === 'hex' ? `${bytesToHex(bytes)} ` : rawText);
+        } else {
+          bytes = new Uint8Array(event.data);
+          rawText = bytesToText(bytes, encodingRef.current);
+          appendRx(rxModeRef.current === 'hex' ? `${bytesToHex(bytes)} ` : rawText);
+        }
+        if (rawText) parsePackets(rawText);
+      };
+      ws.onclose = () => {
+        rpiBackendRef.current.ws = null;
+        setConnectedAt(null);
+        setConnectionState(intentionallyDisconnected.current ? 'idle' : 'error');
+        setDisconnectReason('Raspberry Pi 后端 WebSocket 已断开');
+        setStatus('Raspberry Pi 后端已断开');
+        setRpiBackendStatus('WebSocket 已断开');
+        appendTx('Raspberry Pi Backend 已断开', intentionallyDisconnected.current ? 'SYSTEM' : 'WARN');
+      };
+      ws.onerror = () => {
+        setConnectionState('error');
+        setDisconnectReason('无法连接 /ws/serial，请确认后端地址和服务状态');
+        setStatus('Raspberry Pi 后端 WebSocket 连接失败');
+        setRpiBackendStatus('WebSocket 连接失败');
+        appendTx('Raspberry Pi Backend WebSocket 连接失败', 'ERROR');
+      };
+    } catch (err) {
+      setConnectionState('error');
+      setDisconnectReason(err.message);
+      setStatus(`Raspberry Pi 后端连接失败：${err.message}`);
+      setRpiBackendStatus(`连接失败：${err.message}`);
+      appendTx(`Raspberry Pi 后端连接失败：${err.message}`, 'ERROR');
+    }
+  };
+
   const disconnect = async () => {
     intentionallyDisconnected.current = true;
     await safeStop();
@@ -875,9 +994,20 @@ function App() {
       await serialRef.current.port?.close?.();
     } catch {}
     try { bridgeRef.current.ws?.close?.(); } catch {}
+    if (transport === 'rpi') {
+      try {
+        await backendRequest(rpiBackendSettings.url, '/api/serial/close', { method: 'POST' });
+      } catch (err) {
+        appendTx(`Raspberry Pi 串口关闭失败：${err.message}`, 'WARN');
+      }
+    }
+    try { rpiBackendRef.current.ws?.close?.(); } catch {}
     bluetoothRef.current = { device: null, server: null, writeChar: null, notifyChar: null };
     serialRef.current = { port: null, reader: null, writer: null, keepReading: false };
     bridgeRef.current = { ws: null };
+    rpiBackendRef.current = { ws: null };
+    setRpiSerialStatus({ open: false, port: null, baudrate: null, error: null });
+    setRpiBackendStatus('未连接');
     rxPacketBuffer.current = '';
     setConnectedAt(null);
     setConnectionState('idle');
@@ -897,6 +1027,12 @@ function App() {
     if (transport === 'bridge') {
       const ws = bridgeRef.current.ws;
       if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error('尚未连接本地串口桥');
+      ws.send(bytes);
+      return;
+    }
+    if (transport === 'rpi') {
+      const ws = rpiBackendRef.current.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error('尚未连接 Raspberry Pi 后端');
       ws.send(bytes);
       return;
     }
@@ -1000,7 +1136,7 @@ function App() {
       else if (k === 'p') setPlotSettings((p) => ({ ...p, paused: !p.paused }));
       else if (k === 'r') clearPlot();
       else if (k === 'f') requestFullscreen();
-      else if (k === 'c') connected ? disconnect() : (transport === 'serial' ? connectSerial() : transport === 'bridge' ? connectBridge() : connectBle());
+      else if (k === 'c') connected ? disconnect() : (transport === 'serial' ? connectSerial() : transport === 'bridge' ? connectBridge() : transport === 'rpi' ? connectRpiBackend() : connectBle());
     };
     const up = (e) => {
       const k = e.key.toLowerCase();
@@ -1174,7 +1310,7 @@ function App() {
   };
 
   const exportConfig = () => {
-    const config = { transport, autoReconnect, preset, uuids, encoding, newline, packetNewline, shortPacket, sendInterval, packetInterval, cacheSize, rxMode, txMode, txText, tab, loopback, joystick: joystickConfig, plot: plotSettings, curveNames, curveVisible, theme, buttons, sliders, pid, lastSentPid, pidGroups, serial: serialSettings, bridge: bridgeSettings };
+    const config = { transport, autoReconnect, preset, uuids, encoding, newline, packetNewline, shortPacket, sendInterval, packetInterval, cacheSize, rxMode, txMode, txText, tab, loopback, joystick: joystickConfig, plot: plotSettings, curveNames, curveVisible, theme, buttons, sliders, pid, lastSentPid, pidGroups, serial: serialSettings, bridge: bridgeSettings, rpiBackend: rpiBackendSettings };
     downloadTextFile(`bluetooth_tuning_config_${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(config, null, 2), 'application/json;charset=utf-8');
   };
   const importConfig = async (file) => {
@@ -1183,7 +1319,7 @@ function App() {
       const text = await file.text();
       const cfg = { ...DEFAULT_CONFIG, ...JSON.parse(text) };
       const nextPid = { ...DEFAULT_PID, ...(cfg.pid || {}) };
-      setTransport(cfg.transport); setAutoReconnect(cfg.autoReconnect); setPreset(cfg.preset); setUuids(cfg.uuids); setEncoding(cfg.encoding); setNewline(cfg.newline); setPacketNewline(cfg.packetNewline); setShortPacket(cfg.shortPacket); setSendInterval(cfg.sendInterval); setPacketInterval(cfg.packetInterval); setCacheSize(cfg.cacheSize); setRxMode(cfg.rxMode); setTxMode(cfg.txMode); setTxText(cfg.txText); setTab(cfg.tab); setLoopback(cfg.loopback); setJoystickConfig(cfg.joystick); setPlotSettings(cfg.plot); setCurveNames(cfg.curveNames); setCurveVisible(cfg.curveVisible); setTheme(cfg.theme); setButtons(cfg.buttons); setSliders(cfg.sliders); setPid(nextPid); setLastSentPid({ ...nextPid, ...(cfg.lastSentPid || {}) }); setPidDrafts(Object.fromEntries(PID_FIELDS.map((field) => [field.key, String(nextPid[field.key] ?? 0)]))); setPidErrors({}); setPendingPidKeys(new Set()); setPidGroups(cfg.pidGroups || []); setSerialSettings({ ...DEFAULT_SERIAL, ...(cfg.serial || {}) }); setBridgeSettings({ ...DEFAULT_BRIDGE, ...(cfg.bridge || {}) });
+      setTransport(cfg.transport); setAutoReconnect(cfg.autoReconnect); setPreset(cfg.preset); setUuids(cfg.uuids); setEncoding(cfg.encoding); setNewline(cfg.newline); setPacketNewline(cfg.packetNewline); setShortPacket(cfg.shortPacket); setSendInterval(cfg.sendInterval); setPacketInterval(cfg.packetInterval); setCacheSize(cfg.cacheSize); setRxMode(cfg.rxMode); setTxMode(cfg.txMode); setTxText(cfg.txText); setTab(cfg.tab); setLoopback(cfg.loopback); setJoystickConfig(cfg.joystick); setPlotSettings(cfg.plot); setCurveNames(cfg.curveNames); setCurveVisible(cfg.curveVisible); setTheme(cfg.theme); setButtons(cfg.buttons); setSliders(cfg.sliders); setPid(nextPid); setLastSentPid({ ...nextPid, ...(cfg.lastSentPid || {}) }); setPidDrafts(Object.fromEntries(PID_FIELDS.map((field) => [field.key, String(nextPid[field.key] ?? 0)]))); setPidErrors({}); setPendingPidKeys(new Set()); setPidGroups(cfg.pidGroups || []); setSerialSettings({ ...DEFAULT_SERIAL, ...(cfg.serial || {}) }); setBridgeSettings({ ...DEFAULT_BRIDGE, ...(cfg.bridge || {}) }); setRpiBackendSettings({ ...DEFAULT_RPI_BACKEND, ...(cfg.rpiBackend || {}) });
       appendTx('配置已导入', 'SYSTEM');
     } catch (err) {
       appendTx(`配置导入失败：${err.message}`, 'ERROR');
@@ -1197,7 +1333,7 @@ function App() {
 
   const requestFullscreen = () => document.documentElement.requestFullscreen?.();
 
-  const connectCurrent = () => (transport === 'serial' ? connectSerial() : transport === 'bridge' ? connectBridge() : connectBle());
+  const connectCurrent = () => (transport === 'serial' ? connectSerial() : transport === 'bridge' ? connectBridge() : transport === 'rpi' ? connectRpiBackend() : connectBle());
   const reconnectCurrent = async () => {
     appendTx('正在重连当前通道...', 'SYSTEM');
     await disconnect();
@@ -1235,7 +1371,7 @@ function App() {
     }
   };
 
-  const connectionModeLabel = loopback ? '环回' : transport === 'serial' ? 'Web Serial' : transport === 'bridge' ? '本地桥' : 'BLE';
+  const connectionModeLabel = loopback ? '环回' : transport === 'serial' ? 'Web Serial' : transport === 'bridge' ? '本地桥' : transport === 'rpi' ? 'Raspberry Pi 后端' : 'BLE';
   const dataActive = connected && lastRxAt && now - lastRxAt < 3000;
   const plotActive = lastPlotAt && now - lastPlotAt < 3000;
   const plotTimeout = connected && lastPlotAt && now - lastPlotAt > 5000;
@@ -1276,7 +1412,7 @@ function App() {
         <div><span>急停</span><b className={emergencyActive ? 'danger-text' : ''}>{emergencyActive ? '刚刚触发' : '待命'}</b></div>
       </div>
       <div className="connection-actions">
-        <Button variant="primary" disabled={connectionState === 'connecting'} onClick={connectCurrent}>{transport === 'serial' ? <Usb size={16} /> : transport === 'bridge' ? <Cable size={16} /> : <Bluetooth size={16} />}连接</Button>
+        <Button variant="primary" disabled={connectionState === 'connecting'} onClick={connectCurrent}>{transport === 'serial' ? <Usb size={16} /> : transport === 'ble' ? <Bluetooth size={16} /> : <Cable size={16} />}连接</Button>
         <Button disabled={!connected && connectionState !== 'error'} onClick={disconnect}><Cable size={16} />断开</Button>
         <Button onClick={reconnectCurrent}><RefreshCw size={16} />重连</Button>
         <Button onClick={clearRuntimeData}><Trash2 size={16} />清空数据</Button>
@@ -1289,12 +1425,12 @@ function App() {
     <Card className={`settings-panel ${settingsExpanded ? 'is-open' : ''}`}>
       <SectionTitle icon={Settings} title="连接与通用设置" right={<Button onClick={() => setSettingsExpanded((v) => !v)}>{settingsExpanded ? '收起' : '展开'}</Button>} />
       <div className="settings-summary">
-        <span>{transport === 'serial' ? 'USB-TTL 串口' : transport === 'bridge' ? 'Orange Pi 本地桥' : 'BLE 蓝牙'}</span>
+        <span>{transport === 'serial' ? 'USB-TTL 串口' : transport === 'bridge' ? 'Orange Pi 本地桥' : transport === 'rpi' ? 'Raspberry Pi 后端' : 'BLE 蓝牙'}</span>
         <b>{loopback ? '环回测试' : connected ? '已连接' : '未连接'}</b>
       </div>
       <div className="settings-body">
       <div className="grid2">
-        <label>连接方式<select value={transport} onChange={(e) => setTransport(e.target.value)}><option value="serial">Web Serial / USB-TTL</option><option value="bridge">Orange Pi 本地桥</option><option value="ble">BLE 蓝牙</option></select></label>
+        <label>连接方式<select value={transport} onChange={(e) => setTransport(e.target.value)}><option value="serial">Web Serial / USB-TTL</option><option value="bridge">Orange Pi 本地桥</option><option value="rpi">Raspberry Pi Backend</option><option value="ble">BLE 蓝牙</option></select></label>
         <label className="check with-title"><span>环回测试</span><input type="checkbox" checked={loopback} onChange={(e) => setLoopback(e.target.checked)} /></label>
       </div>
       {transport === 'ble' && <>
@@ -1319,6 +1455,23 @@ function App() {
       {transport === 'bridge' && <div className="serial-options">
         <label>本地桥 WebSocket 地址<input className="mono" value={bridgeSettings.url} onChange={(e) => setBridgeSettings({ ...bridgeSettings, url: e.target.value })} /></label>
         <p className="hint">本地桥由 Orange Pi 上的 Python 程序打开真实串口，网页只连 ws://127.0.0.1:8765/ws，可减少浏览器串口授权弹窗。</p>
+      </div>}
+      {transport === 'rpi' && <div className="serial-options rpi-backend-options">
+        <label>Raspberry Pi 后端地址<input className="mono" value={rpiBackendSettings.url} placeholder="http://192.168.1.100:8080" onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, url: e.target.value })} /></label>
+        <div className="grid3">
+          <label>串口<select value={rpiBackendSettings.port} onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, port: e.target.value })}>
+            <option value="auto">自动选择</option>
+            <option value="loop://">Mock loop://（无硬件测试）</option>
+            {rpiPorts.map((item) => <option key={item.device} value={item.device} disabled={!item.available}>{item.device}{item.available ? '' : '（不可用）'}</option>)}
+          </select></label>
+          <MiniInput label="波特率" type="number" value={rpiBackendSettings.baudrate} onChange={(v) => setRpiBackendSettings({ ...rpiBackendSettings, baudrate: v })} />
+          <div className="backend-refresh"><span>后端状态</span><Button onClick={() => refreshRpiPorts().catch(() => {})}><RefreshCw size={14} />检测并枚举串口</Button></div>
+        </div>
+        <div className="backend-status-grid">
+          <span>后端：<b>{rpiBackendStatus}</b></span>
+          <span>串口：<b>{rpiSerialStatus.open ? `${rpiSerialStatus.port} @ ${rpiSerialStatus.baudrate}` : rpiSerialStatus.error || '未打开'}</b></span>
+        </div>
+        <p className="hint">连接时会依次检查 /api/health、打开串口并连接 /ws/serial。若当前网页使用 HTTPS，浏览器可能阻止访问 HTTP/WS 局域网后端。</p>
       </div>}
       <div className="grid2">
         <label>文本编码<select value={encoding} onChange={(e) => setEncoding(e.target.value)}><option value="utf-8">UTF-8</option><option value="gbk">GBK</option></select></label>
@@ -1419,15 +1572,24 @@ function App() {
       <div className="compact-connect-meta">
         <span>方式</span><b>{connectionModeLabel}</b>
         <span>设备</span><b>{deviceName || '未选择'}</b>
-        <span>桥地址</span><b>{bridgeSettings.url || DEFAULT_BRIDGE.url}</b>
+        <span>{transport === 'rpi' ? '后端地址' : '桥地址'}</span><b>{transport === 'rpi' ? rpiBackendSettings.url : bridgeSettings.url || DEFAULT_BRIDGE.url}</b>
         <span>Loopback</span><b>{loopback ? '模拟测试' : '真实链路'}</b>
       </div>
-      <label>连接方式<select value={transport} onChange={(e) => setTransport(e.target.value)}><option value="serial">Web Serial / USB-TTL</option><option value="bridge">Orange Pi Bridge</option><option value="ble">BLE 蓝牙</option></select></label>
+      <label>连接方式<select value={transport} onChange={(e) => setTransport(e.target.value)}><option value="serial">Web Serial / USB-TTL</option><option value="bridge">Orange Pi Bridge</option><option value="rpi">Raspberry Pi Backend</option><option value="ble">BLE 蓝牙</option></select></label>
       {transport === 'serial' && <div className="inline-settings-grid">
         <MiniInput label="波特率" type="number" value={serialSettings.baudRate} onChange={(v) => setSerialSettings({ ...serialSettings, baudRate: v })} />
         <label>校验<select value={serialSettings.parity} onChange={(e) => setSerialSettings({ ...serialSettings, parity: e.target.value })}><option value="none">none</option><option value="even">even</option><option value="odd">odd</option></select></label>
       </div>}
       {transport === 'bridge' && <label>Orange Pi Bridge<input className="mono" value={bridgeSettings.url} onChange={(e) => setBridgeSettings({ ...bridgeSettings, url: e.target.value })} /></label>}
+      {transport === 'rpi' && <>
+        <label>Raspberry Pi 后端<input className="mono" value={rpiBackendSettings.url} onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, url: e.target.value })} /></label>
+        <div className="inline-settings-grid">
+          <label>串口<select value={rpiBackendSettings.port} onChange={(e) => setRpiBackendSettings({ ...rpiBackendSettings, port: e.target.value })}><option value="auto">自动选择</option><option value="loop://">Mock loop://</option>{rpiPorts.map((item) => <option key={item.device} value={item.device} disabled={!item.available}>{item.device}</option>)}</select></label>
+          <MiniInput label="波特率" type="number" value={rpiBackendSettings.baudrate} onChange={(v) => setRpiBackendSettings({ ...rpiBackendSettings, baudrate: v })} />
+        </div>
+        <Button onClick={() => refreshRpiPorts().catch(() => {})}><RefreshCw size={14} />检测后端与串口</Button>
+        <p className="hint">{rpiBackendStatus}；串口：{rpiSerialStatus.open ? `${rpiSerialStatus.port} @ ${rpiSerialStatus.baudrate}` : '未打开'}</p>
+      </>}
       {transport === 'ble' && <label>BLE 预设<select value={preset} onChange={(e) => setPreset(e.target.value)}>{Object.entries(PRESETS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>}
       <label className="check with-title"><span>Loopback 测试模式</span><input type="checkbox" checked={loopback} onChange={(e) => setLoopback(e.target.checked)} /></label>
       <div className="row mt">

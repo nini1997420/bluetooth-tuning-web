@@ -192,6 +192,59 @@ PID 调参建议使用如下命令：
 
 ---
 
+## Raspberry Pi Backend（第一阶段）
+
+第一阶段新增了独立的 FastAPI 串口桥，原有 BLE、Web Serial、Orange Pi Bridge、Loopback 和 GitHub Pages 静态部署不受影响。
+
+后端接口：
+
+```text
+GET  /api/health
+GET  /api/serial/ports
+POST /api/serial/open
+POST /api/serial/close
+GET  /api/serial/status
+WS   /ws/serial
+```
+
+在 Raspberry Pi 安装并启动：
+
+```bash
+cd bluetooth-tuning-web
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+python3 backend/server.py --host 0.0.0.0 --port 8080
+```
+
+网页选择 `Raspberry Pi Backend`，填写：
+
+```text
+http://树莓派IP:8080
+```
+
+点击“检测并枚举串口”后选择设备，再点击“连接”。默认波特率为 `115200`。自动选择会优先检查：
+
+```text
+/dev/ttyUSB0
+/dev/ttyUSB1
+/dev/ttyACM0
+/dev/ttyACM1
+/dev/serial0
+```
+
+没有真实串口时，可以选择 `Mock loop://`。发送 `[plot,100,95,5,230]` 后会由 pyserial 环回并进入现有实时曲线，用于验证 WebSocket、协议解析、日志和 CSV 链路。
+
+若提示权限不足：
+
+```bash
+sudo usermod -aG dialout $USER
+```
+
+执行后需要注销并重新登录。后端监听 `0.0.0.0` 仅用于可信局域网调试，不要把 8080 端口暴露到公网。GitHub Pages 的 HTTPS 页面可能被浏览器禁止访问局域网 HTTP/WS 后端，此模式建议使用 Raspberry Pi 局域网提供的 HTTP 前端。
+
+---
+
 ## 本地开发
 
 ### 环境要求
