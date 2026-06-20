@@ -19,9 +19,11 @@ try:
         SerialOpenError,
     )
     from .camera_stream import CameraSettings, CameraStream, CameraUnavailableError
+    from .process_manager import ProcessManager, ProcessManagerError
 except ImportError:
     from serial_manager import SerialManager, SerialManagerError, SerialOpenError
     from camera_stream import CameraSettings, CameraStream, CameraUnavailableError
+    from process_manager import ProcessManager, ProcessManagerError
 
 
 ROOT = Path(__file__).resolve().parent
@@ -49,6 +51,13 @@ camera = CameraStream(CameraSettings(
     fps=int(camera_config.get("fps", 15)),
     jpeg_quality=int(camera_config.get("jpeg_quality", 80)),
 ))
+process_config = config.get("process", {})
+process_manager = ProcessManager(
+    project_root=ROOT.parent,
+    program_path=str(process_config.get("program_path", "your_project/main_check.py")),
+    command=process_config.get("command", ["python3", "your_project/main_check.py"]),
+    max_log_lines=int(process_config.get("max_log_lines", 1000)),
+)
 websocket_clients: set[WebSocket] = set()
 
 app = FastAPI(title="Raspberry Pi Tuning Backend", version="0.1.0")
@@ -149,6 +158,40 @@ async def camera_stream(mock: bool = False) -> StreamingResponse:
     )
 
 
+@app.post("/api/process/start")
+async def process_start() -> dict:
+    try:
+        return {"ok": True, "process": await asyncio.to_thread(process_manager.start)}
+    except ProcessManagerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/process/stop")
+async def process_stop() -> dict:
+    try:
+        return {"ok": True, "process": await asyncio.to_thread(process_manager.stop)}
+    except ProcessManagerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/process/restart")
+async def process_restart() -> dict:
+    try:
+        return {"ok": True, "process": await asyncio.to_thread(process_manager.restart)}
+    except ProcessManagerError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/process/status")
+async def process_status() -> dict:
+    return {"process": process_manager.status()}
+
+
+@app.get("/api/process/logs")
+async def process_logs(lines: int = 100) -> dict:
+    return {"process": process_manager.status(), "logs": process_manager.recent_logs(lines)}
+
+
 @app.websocket("/ws/serial")
 async def serial_websocket(websocket: WebSocket) -> None:
     await websocket.accept()
@@ -189,6 +232,8 @@ async def serial_websocket(websocket: WebSocket) -> None:
 @app.on_event("shutdown")
 async def shutdown() -> None:
     await serial_manager.close()
+    if process_manager.status()["running"]:
+        await asyncio.to_thread(process_manager.stop)
 
 
 if __name__ == "__main__":

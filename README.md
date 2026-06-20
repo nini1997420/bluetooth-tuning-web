@@ -306,6 +306,59 @@ Mock 模式会生成带时间戳的 MJPEG 测试画面，用于验证后端、�
 
 ---
 
+## 视觉 / 控制程序管理（第三阶段）
+
+后端新增固定配置程序的管理接口：
+
+```text
+POST /api/process/start
+POST /api/process/stop
+POST /api/process/restart
+GET  /api/process/status
+GET  /api/process/logs?lines=100
+```
+
+默认配置位于 `backend/config.yaml`：
+
+```yaml
+process:
+  program_path: your_project/main_check.py
+  command:
+    - python3
+    - your_project/main_check.py
+  max_log_lines: 1000
+```
+
+请把路径和命令改成 Raspberry Pi 上的真实项目位置。例如：
+
+```yaml
+process:
+  program_path: vision/main_check.py
+  command:
+    - python3
+    - vision/main_check.py
+```
+
+网页工作台新增 ProcessPanel，支持启动、停止、重启、刷新状态和读取最近 100 行日志。
+
+- 路径不存在时返回明确错误
+- 已运行时拒绝重复启动
+- 停止时先发送安全终止信号，超时后才强制结束
+- 后端退出时会停止由本后端启动的程序
+- 启动命令只来自 `backend/config.yaml`，网页不能提交任意系统命令
+- 未启用网页终端
+
+如果启动失败，请检查：
+
+```bash
+cd bluetooth-tuning-web
+python3 your_project/main_check.py
+```
+
+确认 Python 环境、相对路径、摄像头/串口权限和程序自身依赖均正常。
+
+---
+
 ## 本地开发
 
 ### 环境要求

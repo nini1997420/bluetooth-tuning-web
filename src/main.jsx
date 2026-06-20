@@ -19,6 +19,7 @@ import {
   Palette,
   Pause,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
   Save,
@@ -470,6 +471,10 @@ function App() {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraSrc, setCameraSrc] = useState('');
   const [cameraError, setCameraError] = useState('');
+  const [processStatus, setProcessStatus] = useState({ running: false, pid: null, program_path: '', command: [], started_at: null, last_exit_code: null });
+  const [processLogs, setProcessLogs] = useState([]);
+  const [processBusy, setProcessBusy] = useState(false);
+  const [processError, setProcessError] = useState('');
   const [records, setRecords] = useState(() => loadJson(RECORD_KEY, { records: [] }).records || []);
 
   const [status, setStatus] = useState('未连接');
@@ -925,6 +930,38 @@ function App() {
     setCameraStatus('已停止');
     setCameraError('');
     appendTx('摄像头画面已停止', 'SYSTEM');
+  };
+
+  const refreshProcessStatus = async (includeLogs = false) => {
+    try {
+      const path = includeLogs ? '/api/process/logs?lines=100' : '/api/process/status';
+      const payload = await backendRequest(rpiBackendSettings.url, path);
+      setProcessStatus(payload.process || {});
+      if (includeLogs) setProcessLogs(payload.logs?.lines || []);
+      setProcessError('');
+      return payload;
+    } catch (err) {
+      setProcessError(err.message);
+      appendTx(`程序状态读取失败：${err.message}`, 'ERROR');
+      throw err;
+    }
+  };
+
+  const controlProcess = async (action) => {
+    setProcessBusy(true);
+    setProcessError('');
+    try {
+      const payload = await backendRequest(rpiBackendSettings.url, `/api/process/${action}`, { method: 'POST' });
+      setProcessStatus(payload.process || {});
+      const actionLabel = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启';
+      appendTx(`视觉/控制程序${actionLabel}成功`, 'SYSTEM');
+      await refreshProcessStatus(true);
+    } catch (err) {
+      setProcessError(err.message);
+      appendTx(`视觉/控制程序操作失败：${err.message}`, 'ERROR');
+    } finally {
+      setProcessBusy(false);
+    }
   };
 
   const connectRpiBackend = async () => {
@@ -1710,6 +1747,42 @@ function App() {
     </Card>
   );
 
+  const renderProcessPanel = () => (
+    <Card className="process-panel">
+      <SectionTitle
+        icon={Power}
+        title="视觉 / 控制程序"
+        right={<span className={`status-pill tiny ${processStatus.running ? 'ok' : processError ? 'bad' : 'warn'}`}>
+          {processStatus.running ? `运行中 · PID ${processStatus.pid}` : processError ? '状态错误' : '已停止'}
+        </span>}
+      />
+      <div className="process-actions">
+        <Button variant="primary" disabled={processBusy || processStatus.running} onClick={() => controlProcess('start')}><Play size={14} />启动</Button>
+        <Button disabled={processBusy || !processStatus.running} onClick={() => controlProcess('stop')}><StopCircle size={14} />停止</Button>
+        <Button disabled={processBusy} onClick={() => controlProcess('restart')}><RefreshCw size={14} />重启</Button>
+        <Button disabled={processBusy} onClick={() => refreshProcessStatus(false).catch(() => {})}><Activity size={14} />查看状态</Button>
+        <Button disabled={processBusy} onClick={() => refreshProcessStatus(true).catch(() => {})}><BookOpen size={14} />查看日志</Button>
+      </div>
+      <div className="process-meta">
+        <span>程序路径</span><b>{processStatus.program_path || '等待读取后端配置'}</b>
+        <span>启动命令</span><b className="mono">{Array.isArray(processStatus.command) ? processStatus.command.join(' ') : '-'}</b>
+        <span>启动时间</span><b>{processStatus.started_at || '-'}</b>
+        <span>最近退出码</span><b>{processStatus.last_exit_code ?? '-'}</b>
+      </div>
+      {processError && <div className="camera-error">{processError}</div>}
+      <div className="process-log-view">
+        {processLogs.length === 0 && <div className="log-empty">点击“查看日志”读取最近 100 行。</div>}
+        {processLogs.map((entry, index) => (
+          <div className={`process-log-line ${(entry.level || '').toLowerCase()}`} key={`${entry.timestamp}-${index}`}>
+            <time>{entry.timestamp || '-'}</time>
+            <b>{entry.level || 'OUTPUT'}</b>
+            <span>{entry.message}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+
   const renderMainPlotCard = () => (
     <Card className="plot-main-card">
       <PlotChart rows={visibleRows} keys={chartKeys} names={curveNames} visible={curveVisible} colors={PLOT_COLORS} settings={plotSettings} />
@@ -1818,6 +1891,7 @@ function App() {
           {renderLogSummaryPanel()}
         </aside>
         <section className="workspace-center">
+          {renderProcessPanel()}
           {renderCameraPanel()}
           {renderPlotWorkbenchToolbar()}
           {renderMainPlotCard()}

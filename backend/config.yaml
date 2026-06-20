@@ -11,6 +11,12 @@ camera:
   height: 480
   fps: 15
   jpeg_quality: 80
+process:
+  program_path: your_project/main_check.py
+  command:
+    - python3
+    - your_project/main_check.py
+  max_log_lines: 1000
 cors:
   allow_origins:
     - "*"
